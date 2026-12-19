@@ -47,12 +47,59 @@
   $('compare-b').innerHTML=opts(allNames,'聯合報');
   $('election-year').innerHTML=opts([...new Set(events.map(e=>e.year))].sort((a,b)=>b-a),2024);
 
+
+  // Research rounds are database-inclusion cohorts, not newly conducted surveys.
+  const rounds=Array.isArray(data.research_rounds)?data.research_rounds:[];
+  function scopedPolls(){
+    const selected=$('research-round-filter')?.value;
+    const round=rounds.find(r=>r.id===selected);
+    if(!round)return polls;
+    const ids=new Set(round.added_ids);
+    return polls.filter(p=>ids.has(p.id));
+  }
+  function renderResearchRounds(){
+    if(!rounds.length||!$('rankings'))return;
+    const latest=rounds[rounds.length-1];
+    const section=document.createElement('section');
+    section.id='research-rounds';
+    section.className='section shell';
+    section.innerHTML='<div class="section-top"><div><div class="kicker">ORI / RESEARCH EDITIONS</div><h2>研究輪次 <span class="ink-accent">歷史民調增補</span></h2><p>依資料庫版本差異追蹤新增與修訂；原始民調調查日期不變，不代表本站重新抽樣。</p></div></div><div class="comparison-controls"><label><span>研究批次</span><select id="research-round-select"></select></label><label><span>紀錄類型</span><select id="research-round-type"><option value="added">本輪新增計分紀錄</option><option value="revised">本輪修訂既有紀錄</option></select></label><button class="plain-button" id="research-round-ranking" type="button">只看本輪新增排名 →</button><button class="plain-button" id="research-round-export" type="button">下載本輪 CSV ↗</button></div><div id="research-round-stats" class="compare-summary" aria-live="polite"></div><p class="table-caption" id="research-round-note"></p><div class="table-scroll"><table class="data-table"><thead><tr><th>來源／案號</th><th>調查截止</th><th>原始支持率</th><th>選前天數</th><th>樣本數</th><th>MAE</th><th>方向</th><th>來源</th></tr></thead><tbody id="research-round-body"></tbody></table></div><p class="table-caption">同一調查不同案號為不同個案紀錄，不是獨立抽樣；修訂原 ID 不增加計分份數。早期民意觀測與選前短期預測不可等同。多數方向吻合不代表法定公投通過預測。</p>';
+    $('rankings').before(section);
+    const nav=document.querySelector('header nav');
+    if(nav){const link=document.createElement('a');link.href='#research-rounds';link.textContent='研究輪次';nav.appendChild(link);}
+    const filtersNode=$('filter-kind')?.closest('.filters');
+    if(filtersNode){const label=document.createElement('label');label.innerHTML='<span>資料輪次</span><select id="research-round-filter"><option value="">全部累計資料</option></select>';filtersNode.appendChild(label);$('research-round-filter').insertAdjacentHTML('beforeend',rounds.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.title)+'（僅新增）</option>').join(''));$('research-round-filter').addEventListener('change',renderRankings);}
+    $('research-round-select').innerHTML=rounds.map(r=>'<option value="'+esc(r.id)+'">'+esc(r.title)+'</option>').join('');
+    $('research-round-select').value=latest.id;
+    const currentRound=()=>rounds.find(r=>r.id===$('research-round-select').value)||latest;
+    const selectedEntries=()=>{const r=currentRound(),ids=new Set($('research-round-type').value==='revised'?r.revised_ids:r.added_ids);return polls.filter(p=>ids.has(p.id)).sort((a,b)=>String(a.end_date).localeCompare(String(b.end_date))||a.race.localeCompare(b.race,'zh-Hant'));};
+    const render=()=>{
+      const r=currentRound(),entries=selectedEntries(),evaluated=entries.map(logic.outcomeHit).filter(x=>x!==null),maes=entries.filter(p=>Number.isFinite(p.mae));
+      const mean=maes.length?maes.reduce((a,p)=>a+p.mae,0)/maes.length:NaN;
+      $('research-round-stats').innerHTML='<span>基準 <strong>'+r.baseline_stats.records+'</strong> 筆</span><span>累計 <strong>'+r.snapshot_stats.records+'</strong> 筆</span><span>新增 <strong>'+r.added_ids.length+'</strong> 筆／'+r.wave_ids.length+' 波</span><span>修訂 <strong>'+r.revised_ids.length+'</strong> 筆</span><span>目前清單 MAE <strong>'+f2(mean)+'</strong> pp</span><span>方向命中 <strong>'+(evaluated.length?fp(evaluated.filter(Boolean).length/evaluated.length*100):'—')+'</strong></span>';
+      $('research-round-note').textContent=r.baseline_date+' → '+r.snapshot_date+'｜'+r.note+'（清單呈現現行紀錄；原始版本可由 GitHub commit 追溯。）';
+      $('research-round-body').innerHTML=entries.map(p=>{const u=safeUrl(p.source_url),h=logic.outcomeHit(p);return '<tr><td><strong>'+esc(p.name)+'</strong><br>'+esc(p.race)+'</td><td>'+esc(p.end_date)+'</td><td>'+Object.entries(p.support||{}).map(([k,v])=>esc(k)+' '+f2(v)+'%').join(' / ')+'</td><td>'+esc(p.days??'待核')+'</td><td>'+esc(p.sample??'待核')+'</td><td>'+f2(p.mae)+' pp</td><td>'+(h===null?'待核':h?'命中':'未命中')+'</td><td>'+(u?'<a class="source-link" href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">原始來源 ↗</a>':'待核')+'</td></tr>';}).join('');
+    };
+    $('research-round-select').addEventListener('change',render);
+    $('research-round-type').addEventListener('change',render);
+    $('research-round-ranking').addEventListener('click',()=>{if(!$('research-round-filter'))return;for(const id of ['filter-kind','filter-year','filter-race','source-search'])$(id).value='';$('research-round-filter').value=currentRound().id;renderRankings();$('rankings').scrollIntoView({behavior:'smooth'});});
+    $('research-round-export').addEventListener('click',()=>{
+      const r=currentRound(),type=$('research-round-type').value;
+      const lines=[['研究輪次','紀錄類型','民調ID','調查波次','來源','委託','執行','選舉年','案號／選區','調查開始','調查截止','發布日','選前天數','樣本','方法','回答選項','原始支持率','比例化支持率','實際有效票率','MAE','方向命中','來源網址','證據註記']];
+      for(const p of selectedEntries())for(const [k,v] of Object.entries(p.support||{})){const h=logic.outcomeHit(p);lines.push([r.id,type,p.id,p.wave_id,p.name,p.sponsor,p.executor,p.year,p.race,p.start_date,p.end_date,p.published_date,p.days,p.sample,p.method,k,v,p.normalized?.[k],p.actual_norm?.[k],p.mae,h===null?'待核':h?'命中':'未命中',p.source_url,p.evidence]);}
+      const quote=v=>{let x=String(v??'');if(typeof v==='string'&&/^[=+\-@\t\r]/.test(x))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};
+      const blob=new Blob(['\uFEFF'+lines.map(row=>row.map(quote).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
+      const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=r.id+'-'+type+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    });
+    render();
+  }
+
   function filters(includeQuery=true) {
     return {kind:$('filter-kind').value,year:$('filter-year').value,race:$('filter-race').value,query:includeQuery?$('source-search').value:''};
   }
 
   function renderRankings() {
-    const selected=logic.selectPolls(polls,filters());
+    const selected=logic.selectPolls(scopedPolls(),filters());
     const summaries=logic.summarize(selected);
     const eligible=summaries.filter(s=>s.rating!=='資料不足').length;
     const rated=summaries.filter(s=>s.rating!=='資料不足');
@@ -116,7 +163,7 @@
   function renderComparison() {
     const left=$('compare-a').value,right=$('compare-b').value;
     $('compare-head-a').textContent=left||'來源 A';$('compare-head-b').textContent=right||'來源 B';
-    const shared=logic.commonRaces(logic.selectPolls(polls,filters(false)),left,right);
+    const shared=logic.commonRaces(logic.selectPolls(scopedPolls(),filters(false)),left,right);
     $('compare-empty').hidden=!!shared.length;
     if(!shared.length){$('compare-summary').textContent=left===right?'請選擇不同的兩個來源系列。':'目前篩選下沒有共同場次。';$('compare-body').innerHTML='';return;}
     const a=shared.reduce((s,x)=>s+x.left.mae,0)/shared.length,b=shared.reduce((s,x)=>s+x.right.mae,0)/shared.length;
@@ -161,10 +208,10 @@
 
   for(const id of ['filter-kind','filter-year','filter-race'])$(id).addEventListener('change',()=>{renderRankings();});
   $('source-search').addEventListener('input',()=>{renderRankings();});
-  $('mirror-quick-filter')?.addEventListener('click',()=>{$('filter-kind').value='recall';$('filter-year').value='2025';$('filter-race').value='';$('source-search').value='鏡新聞';renderRankings();$('rankings').scrollIntoView({behavior:'smooth'});});
-  $('reset-filters').addEventListener('click',()=>{for(const id of ['filter-kind','filter-year','filter-race','source-search'])$(id).value='';renderRankings();});
-  $('rank-body').addEventListener('click',e=>{const button=e.target.closest('[data-institution]');if(!button)return;state.institution=button.dataset.institution;$('institution-select').value=state.institution;renderInstitution(logic.summarize(logic.selectPolls(polls,filters())).find(x=>x.name===state.institution));$('institution').scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});});
-  $('institution-select').addEventListener('change',()=>{state.institution=$('institution-select').value;renderInstitution(logic.summarize(logic.selectPolls(polls,filters())).find(x=>x.name===state.institution));});
+  $('mirror-quick-filter')?.addEventListener('click',()=>{if($('research-round-filter'))$('research-round-filter').value='';$('filter-kind').value='recall';$('filter-year').value='2025';$('filter-race').value='';$('source-search').value='鏡新聞';renderRankings();$('rankings').scrollIntoView({behavior:'smooth'});});
+  $('reset-filters').addEventListener('click',()=>{for(const id of ['filter-kind','filter-year','filter-race','source-search','research-round-filter'])if($(id))$(id).value='';renderRankings();});
+  $('rank-body').addEventListener('click',e=>{const button=e.target.closest('[data-institution]');if(!button)return;state.institution=button.dataset.institution;$('institution-select').value=state.institution;renderInstitution(logic.summarize(logic.selectPolls(scopedPolls(),filters())).find(x=>x.name===state.institution));$('institution').scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});});
+  $('institution-select').addEventListener('change',()=>{state.institution=$('institution-select').value;renderInstitution(logic.summarize(logic.selectPolls(scopedPolls(),filters())).find(x=>x.name===state.institution));});
   $('compare-a').addEventListener('change',renderComparison);$('compare-b').addEventListener('change',renderComparison);
   $('election-year').addEventListener('change',updateElectionRaces);$('election-race').addEventListener('change',updateElectionPolls);$('election-poll').addEventListener('change',renderElection);
   $('download-csv').addEventListener('click',downloadCsv);
@@ -179,5 +226,5 @@
   if($('verified-archive')) {
     $('verified-archive').innerHTML='<table class="data-table"><thead><tr><th>選區／罷免對象</th><th>全體贊成</th><th>全體反對</th><th>一定投票者贊成</th><th>一定投票者反對</th><th>樣本數</th><th>誤差 pp</th><th>原文</th></tr></thead><tbody>'+verifiedArchive.map(p=>'<tr><td>'+esc(p.race)+'<br><strong>'+esc(p.target)+'</strong></td><td>'+f2(p.yes)+'%</td><td>'+f2(p.no)+'%</td><td>'+f2(p.likelyYes)+'%</td><td>'+f2(p.likelyNo)+'%</td><td>'+p.sample+'</td><td>'+f2(p.mae)+'</td><td><a class="source-link" target="_blank" rel="noopener noreferrer" href="'+esc(p.source_url)+'">原始報導 ↗</a></td></tr>').join('')+'</tbody></table><p class="table-caption">鏡新聞 2025 年 7 月新北、桃園、臺中三波調查；全體支持率的比例化誤差僅供輔助，不是原報導主要預測口徑。樣本數缺值表示尚未核實；「一定會投票」子群組才是本研究鏡新聞罷免方向命中率的主要口徑，原始全體數值與 MAE 僅供輔助。</p>';
   }
-  renderRankings();updateElectionRaces();renderParty();
+  renderResearchRounds();renderRankings();updateElectionRaces();renderParty();
 })();
